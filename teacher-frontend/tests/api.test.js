@@ -18,7 +18,7 @@ vi.mock('axios', () => ({
   }
 }))
 
-import { chatApi, studentApi, skillApi } from '../src/api/index.js'
+import { chatApi, studentApi, skillApi, uploadApi } from '../src/api/index.js'
 
 describe('API模块 - chatApi', () => {
   beforeEach(() => {
@@ -84,5 +84,27 @@ describe('API模块 - skillApi', () => {
     mockPost.mockResolvedValue({ data: { result: {} } })
     await skillApi.execute('lesson_plan', { subject: '数学' })
     expect(mockPost).toHaveBeenCalledWith('/skills/execute', { subject: '数学' }, { params: { name: 'lesson_plan' } })
+  })
+})
+
+describe('API模块 - uploadApi', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('getStatus应发送GET请求到/upload/status', async () => {
+    mockGet.mockResolvedValue({ data: { status: 'ok' } })
+    await uploadApi.getStatus()
+    expect(mockGet).toHaveBeenCalledWith('/upload/status')
+  })
+
+  it('uploadFile应发送POST请求到/upload/', async () => {
+    mockPost.mockResolvedValue({ data: { filename: 'test.txt', status: 'success' } })
+    const file = new File(['content'], 'test.txt', { type: 'text/plain' })
+    await uploadApi.uploadFile(file)
+    expect(mockPost).toHaveBeenCalledWith('/upload/', expect.any(FormData), {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: undefined,
+    })
   })
 })

@@ -1,10 +1,3 @@
-import sys
-import os
-
-_backend_path = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'backend'))
-if _backend_path not in sys.path:
-    sys.path.append(_backend_path)
-
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager

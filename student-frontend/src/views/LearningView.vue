@@ -92,7 +92,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import api from '../api/index.js'
+import { learningApi } from '../api/index.js'
 
 const router = useRouter()
 const progress = ref({ mastered: 0, improving: 0, weak: 0, mastery_rate: 0, average_score: 0, total_exams: 0 })
@@ -103,8 +103,8 @@ onMounted(async () => {
   const studentId = parseInt(localStorage.getItem('student_id'))
   try {
     const [progressRes, weakRes] = await Promise.all([
-      api.learning.getProgress(studentId),
-      api.learning.getWeakPoints(studentId)
+      learningApi.getProgress(studentId),
+      learningApi.getWeakPoints(studentId)
     ])
     progress.value = progressRes.data
     weakPoints.value = weakRes.data.weak_points

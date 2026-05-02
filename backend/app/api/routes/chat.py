@@ -1,42 +1,60 @@
-"""对话API路由"""
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
-from typing import List
-from app.agent.graph import agent_workflow
-from app.memory.injector import memory_injector
+from typing import List, Optional
+from app.agent.graph import AgentWorkflow
 
 router = APIRouter()
 
-
-class Message(BaseModel):
-    role: str
-    content: str
+workflow = AgentWorkflow()
+agent = workflow.compile()
 
 
 class ChatRequest(BaseModel):
-    messages: List[Message]
-    student_id: int = None
+    messages: List[dict]
+    student_id: Optional[int] = None
 
 
 class ChatResponse(BaseModel):
     response: str
-    contexts: list = []
+    used_rag: bool = False
+    sources: List[dict] = []
 
 
 @router.post("/", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     try:
-        messages = [{"role": m.role, "content": m.content} for m in request.messages]
-        result = await agent_workflow.run(messages)
-        return ChatResponse(response=result.response, contexts=result.retrieved_docs)
+        state = {
+            "messages": request.messages,
+            "context": "",
+            "current_student_id": request.student_id,
+            "memory": {},
+            "retrieved_docs": [],
+            "tool_calls": [],
+            "response": "",
+            "needs_reflection": False,
+        }
+        result = await agent.ainvoke(state)
+        used_rag = bool(result.get("retrieved_docs"))
+        sources = []
+        if used_rag:
+            for doc in result.get("retrieved_docs", []):
+                sources.append({
+                    "content": doc.get("content", "")[:200],
+                    "score": doc.get("score", 0),
+                    "metadata": doc.get("metadata", {}),
+                })
+        return ChatResponse(
+            response=result.get("response", "抱歉，我无法生成回答。"),
+            used_rag=used_rag,
+            sources=sources,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @router.post("/start")
 async def start_conversation():
-    memory = await memory_injector.inject_initial()
-    return {"status": "started", "memory": memory}
+    return {"status": "started"}
 
 
 @router.post("/end")

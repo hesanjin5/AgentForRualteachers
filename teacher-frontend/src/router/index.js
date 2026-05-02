@@ -5,10 +5,10 @@ import AnalysisView from '../views/AnalysisView.vue'
 import LessonView from '../views/LessonView.vue'
 
 const routes = [
-  { path: '/', component: ChatView },
-  { path: '/students', component: StudentsView },
-  { path: '/analysis', component: AnalysisView },
-  { path: '/lesson', component: LessonView },
+  { path: '/', name: 'Chat', component: ChatView },
+  { path: '/students', name: 'Students', component: StudentsView },
+  { path: '/analysis', name: 'Analysis', component: AnalysisView },
+  { path: '/lesson', name: 'Lesson', component: LessonView },
 ]
 
 const router = createRouter({

@@ -1,99 +1,128 @@
-"""Qdrant向量数据库客户端"""
+import os
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct, Filter, FieldCondition, MatchValue
+from qdrant_client.models import Distance, VectorParams, PointStruct
 from app.config import settings
-from typing import List, Dict, Any, Optional
-import uuid
+from app.rag.embedding import embedding_model
+import asyncio
 
 
 class QdrantManager:
     def __init__(self):
-        self.client = QdrantClient(host=settings.QDRANT_HOST, port=settings.QDRANT_PORT)
-        self.collection_name = settings.QDRANT_COLLECTION
-    
-    async def init_collection(self, vector_size: int = 768):
-        collections = [c.name for c in self.client.get_collections().collections]
-        if self.collection_name not in collections:
-            self.client.create_collection(
+        self.client = None
+        self.collection_name = "knowledge_base"
+
+    def _get_client(self):
+        if self.client is None:
+            host = getattr(settings, 'QDRANT_HOST', 'localhost')
+            port = getattr(settings, 'QDRANT_PORT', 6333)
+            try:
+                self.client = QdrantClient(host=host, port=port)
+            except Exception as e:
+                print(f"[WARN] Cannot connect to Qdrant at {host}:{port}: {e}")
+                self.client = None
+        return self.client
+
+    def _ensure_collection(self):
+        client = self._get_client()
+        if client is None:
+            return False
+        try:
+            collections = client.get_collections().collections
+            names = [c.name for c in collections]
+            if self.collection_name not in names:
+                client.create_collection(
+                    collection_name=self.collection_name,
+                    vectors_config=VectorParams(size=768, distance=Distance.COSINE)
+                )
+            return True
+        except Exception as e:
+            print(f"[WARN] Cannot ensure collection: {e}")
+            return False
+
+    def _embed_text(self, text: str):
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                import concurrent.futures
+                with concurrent.futures.ThreadPoolExecutor() as pool:
+                    vector = pool.submit(asyncio.run, embedding_model.embed(text)).result()
+            else:
+                vector = asyncio.run(embedding_model.embed(text))
+            return vector
+        except Exception as e:
+            print(f"[WARN] Embedding failed: {e}")
+            return [0.0] * 768
+
+    async def add_document(self, text: str, metadata: dict = None, doc_id: str = None):
+        if not self._ensure_collection():
+            return False
+        try:
+            vector = self._embed_text(text)
+            client = self._get_client()
+            import uuid
+            point_id = doc_id or str(uuid.uuid4())
+            client.upsert(
                 collection_name=self.collection_name,
-                vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+                points=[PointStruct(
+                    id=point_id,
+                    vector=vector,
+                    payload={"content": text, "metadata": metadata or {}}
+                )]
             )
-    
-    async def add_documents(self, documents: List[Dict[str, Any]]) -> bool:
-        points = []
-        for doc in documents:
-            points.append(PointStruct(
-                id=str(uuid.uuid4()),
-                vector=doc["vector"],
-                payload={
-                    "content": doc["content"],
-                    "metadata": doc.get("metadata", {}),
-                    "level": doc.get("level", "paragraph"),
-                    "doc_id": doc.get("doc_id"),
-                    "content_type": doc.get("content_type", "text"),
-                    "image_path": doc.get("image_path", ""),
-                }
-            ))
-        self.client.upsert(collection_name=self.collection_name, points=points)
-        return True
-    
-    async def add_multimodal_document(self, content: str, vector: List[float], content_type: str = "text", 
-                                     image_path: str = "", metadata: Dict[str, Any] = None) -> bool:
-        """添加多模态文档（文本或图片描述）"""
-        point = PointStruct(
-            id=str(uuid.uuid4()),
-            vector=vector,
-            payload={
-                "content": content,
-                "metadata": metadata or {},
-                "level": "document",
-                "doc_id": f"{content_type}_{uuid.uuid4().hex[:8]}",
-                "content_type": content_type,
-                "image_path": image_path,
-            }
-        )
-        self.client.upsert(collection_name=self.collection_name, points=[point])
-        return True
-    
-    async def search(self, query_vector: List[float], limit: int = 5) -> List[Dict[str, Any]]:
-        results = self.client.search(
-            collection_name=self.collection_name,
-            query_vector=query_vector,
-            limit=limit,
-        )
-        return [{"content": r.payload["content"], "metadata": r.payload["metadata"], "score": r.score,
-                 "content_type": r.payload.get("content_type", "text"),
-                 "image_path": r.payload.get("image_path", "")} for r in results]
-    
-    async def search_by_type(self, query_vector: List[float], content_type: str = "text", limit: int = 5) -> List[Dict[str, Any]]:
-        """按内容类型搜索（text 或 image）"""
-        results = self.client.search(
-            collection_name=self.collection_name,
-            query_vector=query_vector,
-            limit=limit * 3,
-        )
-        filtered = [r for r in results if r.payload.get("content_type") == content_type][:limit]
-        return [{"content": r.payload["content"], "metadata": r.payload["metadata"], "score": r.score,
-                 "content_type": r.payload.get("content_type", "text"),
-                 "image_path": r.payload.get("image_path", "")} for r in filtered]
-    
-    async def search_hierarchical(self, query_vector: List[float], top_k: int = 5) -> List[Dict[str, Any]]:
-        doc_results = self.client.search(collection_name=self.collection_name, query_vector=query_vector, limit=top_k, filter=None)
-        para_results = self.client.search(collection_name=self.collection_name, query_vector=query_vector, limit=top_k * 2)
-        filtered = [r for r in para_results if r.payload.get("level") == "paragraph"][:top_k]
-        return [{"content": r.payload["content"], "metadata": r.payload["metadata"], "score": r.score,
-                 "content_type": r.payload.get("content_type", "text"),
-                 "image_path": r.payload.get("image_path", "")} for r in filtered]
-    
-    async def search_multimodal(self, query_vector: List[float], top_k: int = 5) -> Dict[str, List[Dict[str, Any]]]:
-        """多模态搜索 - 同时检索文本和图片内容"""
-        text_results = await self.search_by_type(query_vector, content_type="text", limit=top_k)
-        image_results = await self.search_by_type(query_vector, content_type="image", limit=top_k)
-        
-        return {
-            "text_results": text_results,
-            "image_results": image_results,
-        }
+            return True
+        except Exception as e:
+            print(f"[WARN] Cannot add document: {e}")
+            return False
+
+    async def search(self, query: str, top_k: int = 5):
+        if not self._ensure_collection():
+            return []
+        try:
+            vector = self._embed_text(query)
+            client = self._get_client()
+            results = client.search(
+                collection_name=self.collection_name,
+                query_vector=vector,
+                limit=top_k
+            )
+            return [{"content": r.payload.get("content", ""), "score": r.score, "metadata": r.payload.get("metadata", {})} for r in results]
+        except Exception as e:
+            print(f"[WARN] Cannot search: {e}")
+            return []
+
+    async def add_documents_from_file(self, content: str, filename: str):
+        chunks = self._split_text(content, chunk_size=500, overlap=50)
+        results = []
+        for i, chunk in enumerate(chunks):
+            doc_id = f"{filename}_{i}"
+            success = await self.add_document(
+                text=chunk,
+                metadata={"filename": filename, "chunk_index": i},
+                doc_id=doc_id
+            )
+            results.append({"chunk": i, "success": success, "doc_id": doc_id})
+        return results
+
+    def _split_text(self, text: str, chunk_size: int = 500, overlap: int = 50):
+        if len(text) <= chunk_size:
+            return [text]
+        chunks = []
+        start = 0
+        while start < len(text):
+            end = start + chunk_size
+            chunks.append(text[start:end])
+            start = end - overlap
+        return chunks
+
+    def health_check(self):
+        client = self._get_client()
+        if client is None:
+            return {"status": "disconnected"}
+        try:
+            info = client.get_collection(self.collection_name)
+            return {"status": "connected", "vectors_count": info.vectors_count}
+        except Exception:
+            return {"status": "connected", "collection_exists": False}
 
 
 qdrant_manager = QdrantManager()

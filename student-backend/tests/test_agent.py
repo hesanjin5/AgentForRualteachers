@@ -1,148 +1,97 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-from app.agent.state import StudentAgentState
-from app.agent.graph import StudentAgentWorkflow
+from app.agent.graph import (
+    route_intent, inject_memory, analyze_intent,
+    rag_retrieve, query_weak_points, generate_response,
+    StudentAgentWorkflow
+)
 
 
-class TestStudentAgentState:
-    def test_default_values(self):
-        state = StudentAgentState()
-        assert state.messages == []
-        assert state.context == {}
-        assert state.student_id is None
-        assert state.memory == {}
-        assert state.weak_points == []
-        assert state.retrieved_docs == []
-        assert state.tool_calls == []
-        assert state.response == ""
-        assert state.needs_reflection is False
-        assert state.profile_updated is False
+class TestRouteIntent:
+    def test_update_profile(self):
+        assert route_intent({"context": {"query": "我喜欢听觉学习"}}) == "update_profile"
+        assert route_intent({"context": {"query": "把偏好改成视觉型"}}) == "update_profile"
 
-    def test_custom_values(self):
-        state = StudentAgentState(
-            messages=[{"role": "user", "content": "hello"}],
-            student_id=1,
-            memory={"learning_style": "visual"},
-            weak_points=[{"topic": "分数", "mastery_level": 0.3}]
-        )
-        assert len(state.messages) == 1
-        assert state.student_id == 1
-        assert state.memory["learning_style"] == "visual"
-        assert len(state.weak_points) == 1
+    def test_weak_points(self):
+        assert route_intent({"context": {"query": "我的薄弱点是什么"}}) == "weak_points"
+        assert route_intent({"context": {"query": "帮我练习数学"}}) == "weak_points"
+
+    def test_rag(self):
+        assert route_intent({"context": {"query": "什么是分数"}}) == "rag"
+        assert route_intent({"context": {"query": "教材上怎么讲"}}) == "rag"
+
+    def test_generate(self):
+        assert route_intent({"context": {"query": "你好"}}) == "generate"
+        assert route_intent({"context": {"query": "谢谢"}}) == "generate"
 
 
-class TestStudentAgentWorkflow:
-    def _make_mock_llm(self):
-        mock_client = AsyncMock()
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "测试回复"
-        mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
-        return mock_client
-
-    def test_route_intent_update_profile(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "我喜欢看视频学习"})
-        result = workflow.route_intent(state)
-        assert result == "update_profile"
-
-    def test_route_intent_update_profile_target(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "把我的数学目标改成85分"})
-        result = workflow.route_intent(state)
-        assert result == "update_profile"
-
-    def test_route_intent_weak_points(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "我想复习我的薄弱知识点"})
-        result = workflow.route_intent(state)
-        assert result == "weak_points"
-
-    def test_route_intent_weak_points_practice(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "帮我练习一下不会的题"})
-        result = workflow.route_intent(state)
-        assert result == "weak_points"
-
-    def test_route_intent_rag(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "什么是分数？"})
-        result = workflow.route_intent(state)
-        assert result == "rag"
-
-    def test_route_intent_rag_textbook(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "教材上怎么讲分数的加减法"})
-        result = workflow.route_intent(state)
-        assert result == "rag"
-
-    def test_route_intent_generate(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(context={"query": "你好"})
-        result = workflow.route_intent(state)
-        assert result == "generate"
-
+class TestInjectMemory:
     @pytest.mark.asyncio
     async def test_inject_memory(self):
         with patch("app.agent.graph.student_learning_memory") as mock_mem:
-            mock_mem.get_full_memory = AsyncMock(return_value={
-                "learning_style": "visual",
-                "weak_points": [{"topic": "分数", "mastery_level": 0.3, "subject": "数学"}]
-            })
-            workflow = StudentAgentWorkflow()
-            state = StudentAgentState(student_id=1)
-            result = await workflow.inject_memory(state)
+            mock_mem.get_full_memory = AsyncMock(return_value={"learning_style": "视觉型", "weak_points": []})
+            result = await inject_memory({"student_id": 1, "memory": {}, "weak_points": []})
             assert "memory" in result
-            assert "weak_points" in result
 
     @pytest.mark.asyncio
-    async def test_analyze_intent(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(messages=[{"role": "user", "content": "测试问题"}])
-        result = await workflow.analyze_intent(state)
-        assert result["context"]["query"] == "测试问题"
+    async def test_inject_memory_error(self):
+        with patch("app.agent.graph.student_learning_memory") as mock_mem:
+            mock_mem.get_full_memory = AsyncMock(side_effect=Exception("db error"))
+            result = await inject_memory({"student_id": 1, "memory": {}, "weak_points": []})
+            assert result["memory"] == {}
+
+
+class TestAnalyzeIntent:
+    @pytest.mark.asyncio
+    async def test_extracts_query(self):
+        result = await analyze_intent({"messages": [{"role": "user", "content": "测试"}], "context": {}})
+        assert result["context"]["query"] == "测试"
+
+
+class TestRagRetrieve:
+    @pytest.mark.asyncio
+    async def test_retrieve_success(self):
+        with patch("app.agent.graph.qdrant_manager") as mock_qdrant:
+            mock_qdrant.search = AsyncMock(return_value=[{"content": "test", "score": 0.9}])
+            result = await rag_retrieve({"context": {"query": "测试"}})
+            assert len(result["retrieved_docs"]) == 1
 
     @pytest.mark.asyncio
-    async def test_rag_retrieve(self):
-        with patch("app.agent.graph.self_rag") as mock_rag:
-            mock_rag.retrieve = AsyncMock(return_value=[
-                {"content": "检索结果", "metadata": {}, "score": 0.9}
-            ])
-            workflow = StudentAgentWorkflow()
-            state = StudentAgentState(context={"query": "什么是分数"})
-            result = await workflow.rag_retrieve(state)
-            assert "retrieved_docs" in result
+    async def test_retrieve_error(self):
+        with patch("app.agent.graph.qdrant_manager") as mock_qdrant:
+            mock_qdrant.search = AsyncMock(side_effect=Exception("error"))
+            result = await rag_retrieve({"context": {"query": "测试"}})
+            assert result["retrieved_docs"] == []
+
+
+class TestQueryWeakPoints:
+    @pytest.mark.asyncio
+    async def test_with_weak_points(self):
+        with patch("app.agent.graph._call_llm", return_value="加强练习"):
+            result = await query_weak_points({"weak_points": [{"topic": "分数运算"}]})
+            assert len(result["retrieved_docs"]) == 1
 
     @pytest.mark.asyncio
-    async def test_query_weak_points(self):
-        with patch("app.agent.graph.llm_client_manager") as mock_mgr:
-            mock_mgr.get_default_client.return_value = self._make_mock_llm()
-            workflow = StudentAgentWorkflow()
-            state = StudentAgentState(
-                weak_points=[{"topic": "分数加减法", "mastery_level": 0.3, "subject": "数学"}]
-            )
-            result = await workflow.query_weak_points(state)
-            assert "retrieved_docs" in result
-
-    @pytest.mark.asyncio
-    async def test_query_weak_points_empty(self):
-        workflow = StudentAgentWorkflow()
-        state = StudentAgentState(weak_points=[])
-        result = await workflow.query_weak_points(state)
+    async def test_no_weak_points(self):
+        result = await query_weak_points({"weak_points": []})
         assert result["retrieved_docs"] == []
 
+
+class TestGenerateResponse:
     @pytest.mark.asyncio
-    async def test_generate_response(self):
-        with patch("app.agent.graph.llm_client_manager") as mock_mgr:
-            mock_mgr.get_default_client.return_value = self._make_mock_llm()
-            workflow = StudentAgentWorkflow()
-            state = StudentAgentState(
-                messages=[{"role": "user", "content": "你好"}],
-                context={"query": "你好"},
-                memory={"learning_style": "visual"},
-                weak_points=[],
-                retrieved_docs=[]
-            )
-            result = await workflow.generate_response(state)
-            assert "response" in result
-            assert isinstance(result["response"], str)
+    async def test_generate_success(self):
+        with patch("app.agent.graph._call_llm", return_value="你好！"):
+            result = await generate_response({"messages": [{"role": "user", "content": "你好"}], "memory": {}, "weak_points": [], "retrieved_docs": []})
+            assert result["response"] == "你好！"
+
+    @pytest.mark.asyncio
+    async def test_generate_error(self):
+        with patch("app.agent.graph._call_llm", side_effect=Exception("API error")):
+            result = await generate_response({"messages": [{"role": "user", "content": "你好"}], "memory": {}, "weak_points": [], "retrieved_docs": []})
+            assert "不可用" in result["response"]
+
+
+class TestStudentAgentWorkflow:
+    def test_compile(self):
+        workflow = StudentAgentWorkflow()
+        assert workflow.graph is not None

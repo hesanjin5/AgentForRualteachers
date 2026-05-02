@@ -86,7 +86,7 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import api from '../api/index.js'
+import { profileApi, learningApi } from '../api/index.js'
 
 const router = useRouter()
 const profile = ref({ name: '', grade: '', class_name: '', learning_style: '', preferences: {} })
@@ -101,8 +101,8 @@ onMounted(async () => {
   const studentId = parseInt(localStorage.getItem('student_id'))
   try {
     const [profileRes, wrongRes] = await Promise.all([
-      api.profile.get(studentId),
-      api.exams.getWrongQuestions(studentId)
+      profileApi.get(studentId),
+      learningApi.getWrongQuestions(studentId)
     ])
     profile.value = profileRes.data
     wrongQuestions.value = wrongRes.data.wrong_questions
@@ -139,7 +139,7 @@ const savePreference = async () => {
   }
 
   try {
-    await api.profile.update(updates)
+    await profileApi.update(updates)
     profile.value[editField.value] = editField.value === 'learning_style' ? editValue.value : updates.preferences
     showEditModal.value = false
   } catch (e) {

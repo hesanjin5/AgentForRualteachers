@@ -1,130 +1,76 @@
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
-from app.rag.self_rag import SelfRAG
 from app.rag.qdrant_client import QdrantManager
 
 
-class TestSelfRAG:
-    @pytest.mark.asyncio
-    async def test_retrieve(self, mock_embedding, mock_qdrant):
-        with patch("app.rag.self_rag.qdrant_manager", mock_qdrant):
-            rag = SelfRAG()
-            result = await rag.retrieve("测试查询")
-            assert isinstance(result, list)
-            assert len(result) > 0
-
-    @pytest.mark.asyncio
-    async def test_generate(self):
-        with patch("app.rag.self_rag.llm_client_manager") as mock_mgr:
-            mock_client = AsyncMock()
-            mock_response = MagicMock()
-            mock_response.choices = [MagicMock()]
-            mock_response.choices[0].message.content = "生成的回答"
-            mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
-            mock_mgr.get_default_client.return_value = mock_client
-            
-            rag = SelfRAG()
-            result = await rag.generate("测试问题", "测试上下文")
-            assert isinstance(result, str)
-
-    @pytest.mark.asyncio
-    async def test_reflect(self):
-        with patch("app.rag.self_rag.llm_client_manager") as mock_mgr:
-            mock_client = AsyncMock()
-            mock_response = MagicMock()
-            mock_response.choices = [MagicMock()]
-            mock_response.choices[0].message.content = '{"is_supported": true}'
-            mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
-            mock_mgr.get_default_client.return_value = mock_client
-            
-            rag = SelfRAG()
-            result = await rag.reflect("测试问题", "测试回答", "测试上下文")
-            assert "reflection" in result
-
-    @pytest.mark.asyncio
-    async def test_execute(self, mock_embedding, mock_qdrant):
-        with patch("app.rag.self_rag.qdrant_manager", mock_qdrant), \
-             patch("app.rag.self_rag.llm_client_manager") as mock_mgr:
-            mock_client = AsyncMock()
-            mock_response = MagicMock()
-            mock_response.choices = [MagicMock()]
-            mock_response.choices[0].message.content = "最终回答"
-            mock_client.chat.completions.create = AsyncMock(return_value=mock_response)
-            mock_mgr.get_default_client.return_value = mock_client
-            
-            rag = SelfRAG()
-            result = await rag.execute("测试查询")
-            assert "response" in result
-            assert "contexts" in result
-
-
 class TestQdrantManager:
+    def test_init(self):
+        manager = QdrantManager()
+        assert manager.client is None
+        assert manager.collection_name == "knowledge_base"
+
     @pytest.mark.asyncio
-    async def test_add_documents(self):
-        with patch("app.rag.qdrant_client.QdrantClient") as mock_cls:
-            mock_client = MagicMock()
-            mock_client.get_collections.return_value = MagicMock(collections=[])
-            mock_client.upsert = MagicMock()
-            mock_cls.return_value = mock_client
-            
-            manager = QdrantManager()
-            docs = [
-                {"vector": [0.1] * 768, "content": "测试文档", "metadata": {}, "level": "paragraph", "doc_id": "test1"}
-            ]
-            result = await manager.add_documents(docs)
+    async def test_add_document_no_connection(self):
+        manager = QdrantManager()
+        with patch.object(manager, '_ensure_collection', return_value=False):
+            result = await manager.add_document("test text")
+            assert result is False
+
+    @pytest.mark.asyncio
+    async def test_search_no_connection(self):
+        manager = QdrantManager()
+        with patch.object(manager, '_ensure_collection', return_value=False):
+            result = await manager.search("test query")
+            assert result == []
+
+    @pytest.mark.asyncio
+    async def test_add_document_success(self):
+        manager = QdrantManager()
+        with patch.object(manager, '_ensure_collection', return_value=True), \
+             patch.object(manager, '_get_client') as mock_client, \
+             patch.object(manager, '_embed_text', return_value=[0.1] * 768):
+            mock_qdrant = MagicMock()
+            mock_client.return_value = mock_qdrant
+            result = await manager.add_document("test text")
             assert result is True
 
     @pytest.mark.asyncio
-    async def test_search(self):
-        with patch("app.rag.qdrant_client.QdrantClient") as mock_cls:
-            mock_point = MagicMock()
-            mock_point.payload = {"content": "测试内容", "metadata": {}, "content_type": "text", "image_path": ""}
-            mock_point.score = 0.9
-            
-            mock_client = MagicMock()
-            mock_client.get_collections.return_value = MagicMock(collections=[])
-            mock_client.search.return_value = [mock_point]
-            mock_cls.return_value = mock_client
-            
-            manager = QdrantManager()
-            result = await manager.search([0.1] * 768, limit=5)
-            assert isinstance(result, list)
+    async def test_search_success(self):
+        manager = QdrantManager()
+        mock_result = MagicMock()
+        mock_result.payload = {"content": "found text", "metadata": {}}
+        mock_result.score = 0.95
+        with patch.object(manager, '_ensure_collection', return_value=True), \
+             patch.object(manager, '_get_client') as mock_client, \
+             patch.object(manager, '_embed_text', return_value=[0.1] * 768):
+            mock_qdrant = MagicMock()
+            mock_qdrant.search.return_value = [mock_result]
+            mock_client.return_value = mock_qdrant
+            result = await manager.search("test query")
             assert len(result) == 1
-            assert result[0]["content"] == "测试内容"
+            assert result[0]["content"] == "found text"
 
     @pytest.mark.asyncio
-    async def test_search_by_type(self):
-        with patch("app.rag.qdrant_client.QdrantClient") as mock_cls:
-            mock_point = MagicMock()
-            mock_point.payload = {"content": "图片描述", "metadata": {}, "content_type": "image", "image_path": "/test.jpg"}
-            mock_point.score = 0.9
-            
-            mock_client = MagicMock()
-            mock_client.get_collections.return_value = MagicMock(collections=[])
-            mock_client.search.return_value = [mock_point]
-            mock_cls.return_value = mock_client
-            
-            manager = QdrantManager()
-            result = await manager.search_by_type([0.1] * 768, content_type="image", limit=5)
-            assert isinstance(result, list)
+    async def test_add_documents_from_file(self):
+        manager = QdrantManager()
+        with patch.object(manager, 'add_document', new_callable=AsyncMock, return_value=True):
+            results = await manager.add_documents_from_file("hello world test", "test.txt")
+            assert len(results) >= 1
+            assert all(r["success"] for r in results)
 
-    @pytest.mark.asyncio
-    async def test_search_multimodal(self):
-        with patch("app.rag.qdrant_client.QdrantClient") as mock_cls:
-            mock_text_point = MagicMock()
-            mock_text_point.payload = {"content": "文本", "metadata": {}, "content_type": "text", "image_path": ""}
-            mock_text_point.score = 0.9
-            
-            mock_image_point = MagicMock()
-            mock_image_point.payload = {"content": "图片", "metadata": {}, "content_type": "image", "image_path": "/img.jpg"}
-            mock_image_point.score = 0.8
-            
-            mock_client = MagicMock()
-            mock_client.get_collections.return_value = MagicMock(collections=[])
-            mock_client.search.side_effect = [[mock_text_point], [mock_image_point]]
-            mock_cls.return_value = mock_client
-            
-            manager = QdrantManager()
-            result = await manager.search_multimodal([0.1] * 768, top_k=5)
-            assert "text_results" in result
-            assert "image_results" in result
+    def test_split_text_short(self):
+        manager = QdrantManager()
+        chunks = manager._split_text("short text", chunk_size=500)
+        assert len(chunks) == 1
+
+    def test_split_text_long(self):
+        manager = QdrantManager()
+        text = "a" * 1200
+        chunks = manager._split_text(text, chunk_size=500, overlap=50)
+        assert len(chunks) >= 2
+
+    def test_health_check_disconnected(self):
+        manager = QdrantManager()
+        with patch.object(manager, '_get_client', return_value=None):
+            result = manager.health_check()
+            assert result["status"] == "disconnected"

@@ -35,7 +35,7 @@
 <script setup>
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
-import api from '../api/index.js'
+import { authApi } from '../api/index.js'
 
 const router = useRouter()
 const name = ref('')
@@ -51,7 +51,7 @@ const handleLogin = async () => {
   loading.value = true
   error.value = ''
   try {
-    const res = await api.auth.login({ name: name.value.trim(), class_name: className.value.trim() })
+    const res = await authApi.login({ name: name.value.trim(), class_name: className.value.trim() })
     localStorage.setItem('student_id', res.data.student_id)
     localStorage.setItem('student_name', res.data.name)
     router.push('/chat')

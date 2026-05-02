@@ -5,23 +5,28 @@ from app.agent.graph import student_agent_workflow
 
 router = APIRouter()
 
-class Message(BaseModel):
-    role: str
-    content: str
 
 class ChatRequest(BaseModel):
-    messages: List[Message]
-    student_id: int
+    messages: List[dict]
+    student_id: Optional[int] = None
+
 
 class ChatResponse(BaseModel):
     response: str
-    contexts: list = []
+    used_rag: bool = False
+
 
 @router.post("/", response_model=ChatResponse)
 async def chat(request: ChatRequest):
     try:
-        messages = [{"role": m.role, "content": m.content} for m in request.messages]
-        result = await student_agent_workflow.run(messages, student_id=request.student_id)
-        return ChatResponse(response=result.response, contexts=result.retrieved_docs)
+        result = await student_agent_workflow.run(
+            messages=request.messages,
+            student_id=request.student_id,
+        )
+        used_rag = bool(result.get("retrieved_docs"))
+        return ChatResponse(
+            response=result.get("response", "抱歉，我无法生成回答。"),
+            used_rag=used_rag,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
